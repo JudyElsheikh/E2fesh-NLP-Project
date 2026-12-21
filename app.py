@@ -308,6 +308,14 @@ def search_words(text):
     return re.sub("[أإآ]", "ا", text)
 
 
+_SMALL_TALK = re.compile(
+    r"^(?:السلام عليكم|وعليكم السلام|اهلا|أهلا|أهلاً|مرحبا|مرحباً|ازيك|إزيك|عامل ايه|عامل إيه|"
+    r"كيف حالك|انا بخير|أنا بخير|الحمد لله|شكرا|شكراً|متشكر|يسلمو|تسلم|تمام|ماشي|حاضر|اوكي|أوكي|"
+    r"صباح الخير|مساء الخير|باي|مع السلامة|hi|hello|thanks|thank you|ok|bye)[\s!؟?.،]*$",
+    re.I,
+)
+
+
 def chat_context(case, question, start, prompt=None):
     """Include the new comparisons first, then relevant older evidence from this case."""
     claims, checks = case["claims"], case["checks"]
@@ -316,6 +324,9 @@ def chat_context(case, question, start, prompt=None):
     # generated answers as evidence or send messages from another case.
     history = [dict(role=m["role"], text=m["text"][:450]) for m in messages
                if (m.get("question") or m.get("generated")) and not m.get("outdated")][-4:] if question else []
+    if question and prompt is None and _SMALL_TALK.match(question.strip()):
+        return dict(question=question, statements=[], total_statements=0,
+                    recent_results=[], previous_results=[], history=history, pending_comparisons=0)
     prior_question = next((m["text"] for m in reversed(history) if m["role"] == "user"), "")
     common = {"فين", "ايه", "وايه", "ليه", "مين", "كان", "قال", "اللي", "قول", "كلامه", "الدليل"}
     terms = set(re.findall(r"\w{3,}", search_words(question))) - common
@@ -366,21 +377,30 @@ def _is_prompt_echo(text):
     ))
 
 
+def _clean_reply(text):
+    text = re.sub(r"<think>.*?</think>\s*", "", text, flags=re.S).strip()
+    m = re.search(r"(?:^|\n)\s*\*{0,2}(?:الإجابة|الرد)\*{0,2}\s*[:：]\s*", text)
+    if m and text[m.end():].strip():
+        text = text[m.end():].strip()
+    return re.sub(r"^(?:الحوار السابق[^\n]*\n+)+", "", text).strip()
+
+
 def natural_reply(state, question, start, prompt=None):
     if not state.connected or not state.get("chat_enabled", False):
         return False
     case = state.case
     try:
         result = api_request(state.url, state.key, "/chat", chat_context(case, question, start, prompt=prompt))
-        text = result.get("reply")
-        if not isinstance(text, str) or not text.strip() or _is_prompt_echo(text):
+        raw = result.get("reply")
+        text = _clean_reply(raw) if isinstance(raw, str) else ""
+        if not text or _is_prompt_echo(text):
             raise ValueError("الموديل مرجّعش رد واضح.")
     except ValueError as error:
         state.error = f"الرد بالمصري متاحش دلوقتي. {error}"
         return False
     details = dict(first=start, end=len(case["checks"])) if len(case["checks"]) > start else {}
     state.model_name = "Nile Chat" if result.get("model") == "Nile Chat" else "Qwen"
-    reply(case, text.strip(), generated=True, model=state.model_name, **details)
+    reply(case, text, generated=True, model=state.model_name, **details)
     return True
 
 
@@ -463,9 +483,8 @@ def distill_claim(state, claim):
         return body
     if model_name == "Qwen":
         prompt = (
-            "حوّل القول التالي (من العامية المصرية أو الإنجليزية) إلى جملة أو جملتين خبريتين واضحتين "
-            "بالعربية الفصحى المباشرة بدون مقدمات أو عناوين أو علامات تنصيص. "
-            "اذكر اسم الشخص وكل الوقائع والأماكن والأوقات وما أكده أو نفاه بدقة."
+            "أعد صياغة القول التالي في جملة خبرية واحدة واضحة بالعربية الفصحى بدون أي مقدمات أو عناوين أو تنسيق. "
+            "اذكر اسم الشخص وأهم الوقائع والأماكن والأشخاص والأوقات التي أكدها أو نفاها فقط."
         )
     else:
         prompt = (
@@ -520,14 +539,13 @@ def analyse(state):
     if flags:
         state.burst = uuid.uuid4().hex
     if flags:
-        pairs_str = "، ".join(f"({p['a']+1} و {p['b']+1})" for p in flags[:8])
+        pairs_str = "، ".join(f"قول {p['a']+1} مع قول {p['b']+1}" for p in flags[:8])
         summary_prompt = (
-            f"نتائج الفحص رصدت تعارضاً محتملاً فقط بين الأزواج التالية: {pairs_str}. "
-            "اشرح التناقض الموجود في هذه الأزواج المحددة فقط وبأرقامها الصحيحة كما وردت، "
-            "ولا تذكر أزواجاً أخرى على أنها متعارضة، ولا تقل إن النتيجة محايدة."
+            f"رصد الفحص تعارضاً محتملاً بين: {pairs_str}. "
+            "اشرح التناقض بين هذه الأقوال المحددة فقط بوضوح وبأسلوب طبيعي، ولا تقل إن النتيجة محايدة."
             if state.get("model_name", "Qwen") == "Qwen"
-            else f"الفحص لقى تعارض محتمل بس بين الأزواج دي: {pairs_str}. "
-                 "اشرح التناقض بين الأزواج دي بس وبنفس أرقامها بالمصري، وما تقولش إن النتيجة محايدة."
+            else f"الفحص لقى تعارض محتمل بين: {pairs_str}. "
+                 "اشرح التناقض بين الأقوال دي بس بالمصري، وما تقولش إن النتيجة محايدة."
         )
     else:
         summary_prompt = None
