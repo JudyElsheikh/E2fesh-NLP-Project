@@ -426,12 +426,27 @@ def exclude_claim(case, index):
     reply(case, "شلت القول من الأدلة والمقارنات. كلام الشات القديم لسه موجود.")
 
 
-def _needs_distill(text):
-    return len(text) > 350 or len(re.findall(r"[A-Za-z]", text)) > 40
+_EGYPTIAN_HINT = re.compile(
+    r"(?:^|\s)(?:مش|ده|دي|دول|عشان|لسه|خالص|دلوقتي|النهارده|إيه|ايه|إنت|انت|مفيش|"
+    r"بقالنا|معدية|بعتلي|بعتتلي|بعتله|شوفت|شافت|شافهوش|روحت|رحتش|كانش|قابلتش|خرجتش|اتكلمت|"
+    r"ترابيزة|أخويا|صاحبتي|الرسايل|بتوضح|بتسجل|بتثبت|هتتأخر|اقعدي|جوه|لوحده|بالليل|تعبان|"
+    r"هينام|هنام|هيخرج|هيقعد|هيعد|ما\s+\w+ش)(?=\s|$|[.،,!?؟:])",
+    re.U,
+)
+
+
+def _needs_distill(text, model_name="Qwen"):
+    if len(text) > 350 or len(re.findall(r"[A-Za-z]", text)) > 40:
+        return True
+    if model_name == "Qwen" and _EGYPTIAN_HINT.search(text):
+        return True
+    return False
 
 
 def distill_claim(state, claim):
-    """Strip section header locally and only use /chat to condense genuinely long or English claims (once)."""
+    """Strip section header locally; for Qwen translate Egyptian/long/English claims to crisp MSA for /detect."""
+    if claim.get("nli"):
+        return claim["nli"]
     if claim.get("distilled"):
         return claim["text"]
     claim["distilled"] = True
@@ -443,13 +458,20 @@ def distill_claim(state, claim):
         claim["text"] = body
     else:
         body = raw
-    if not _needs_distill(body) or not state.get("chat_enabled", False):
+    model_name = state.get("model_name", "Qwen")
+    if not _needs_distill(body, model_name) or not state.get("chat_enabled", False):
         return body
-    style = "بالعربية الفصحى" if state.get("model_name", "Qwen") == "Qwen" else "بالعربي المصري"
-    prompt = (
-        f"أعد صياغة القول التالي في جملة خبرية واحدة واضحة {style} بدون أي مقدمات أو عناوين أو تنسيق. "
-        "اذكر اسم الشخص وأهم الوقائع والأماكن والأوقات التي أكدها أو نفاها فقط."
-    )
+    if model_name == "Qwen":
+        prompt = (
+            "حوّل القول التالي (من العامية المصرية أو الإنجليزية) إلى جملة أو جملتين خبريتين واضحتين "
+            "بالعربية الفصحى المباشرة بدون مقدمات أو عناوين أو علامات تنصيص. "
+            "اذكر اسم الشخص وكل الوقائع والأماكن والأوقات وما أكده أو نفاه بدقة."
+        )
+    else:
+        prompt = (
+            "لخّص القول ده في جملة واحدة واضحة بالعربي المصري بدون مقدمات أو عناوين أو علامات تنصيص، "
+            "واذكر اسم الشخص وأهم الوقائع والأماكن والأوقات اللي أكدها أو نفاها."
+        )
     try:
         resp = api_request(state.url, state.key, "/chat", dict(
             question=prompt,
@@ -461,10 +483,10 @@ def distill_claim(state, claim):
             pending_comparisons=0,
         ))
         summary = str(resp.get("reply", "")).strip()
-        summary = re.sub(r"^(?:التلخيص|الملخص|القول|إعادة الصياغة)\s*[:：]\s*", "", summary)
+        summary = re.sub(r"^(?:التلخيص|الملخص|القول|إعادة الصياغة|الترجمة)\s*[:：]\s*", "", summary)
         summary = re.sub(r"\s+", " ", summary).strip('«»"“” ')
         if summary and not _is_prompt_echo(summary) and len(summary) <= 450:
-            claim["text"] = summary
+            claim["nli"] = summary
             return summary
     except ValueError:
         pass
@@ -497,10 +519,14 @@ def analyse(state):
     flags = [p for p in results if p["label"] == "contradiction"]
     if flags:
         state.burst = uuid.uuid4().hex
-    summary_prompt = (
-        "في تعارض محتمل في النتايج الجديدة. ابدأ بشرح أهم تناقض بين الأقوال المتعارضة بالمصري، وما تقولش إن النتيجة محايدة."
-        if flags else None
-    )
+    if flags:
+        summary_prompt = (
+            "يوجد تعارض محتمل في نتائج الفحص الجديدة. ابدأ بشرح أهم تناقض بين الأقوال المتعارضة بوضوح، ولا تقل إن النتيجة محايدة."
+            if state.get("model_name", "Qwen") == "Qwen"
+            else "في تعارض محتمل في النتايج الجديدة. ابدأ بشرح أهم تناقض بين الأقوال المتعارضة بالمصري، وما تقولش إن النتيجة محايدة."
+        )
+    else:
+        summary_prompt = None
     if natural_reply(state, "", start, prompt=summary_prompt):
         return
     if flags:
