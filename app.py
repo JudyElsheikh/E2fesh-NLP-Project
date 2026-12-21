@@ -534,20 +534,17 @@ header .shell{height:84px;display:grid;grid-template-columns:1fr auto 1fr;align-
 .panel,.modal,.history{background:var(--white);border:2px solid var(--ink);border-radius:20px;box-shadow:-4px 5px var(--ink);overflow:hidden}
 .chat{display:flex;flex-direction:column;height:clamp(550px,calc(100dvh - 245px),920px)}
 .messages{overflow:auto;flex:1;padding:20px;overscroll-behavior:contain}
-/* Keep overflow scrollable. Only the active panel shows a scroll thumb. */
-@media (forced-colors:none) and (hover:hover){
- :is(.messages,.modal,.paper,.maparea,textarea){--thumb:transparent}
- :is(.messages,.modal,.paper,.maparea,textarea):is(:hover,:focus-visible){--thumb:#191c2d55}
- @supports selector(::-webkit-scrollbar){
-  #app ::-webkit-scrollbar{width:6px;height:6px;background:transparent}
-  #app ::-webkit-scrollbar-thumb{background:var(--thumb,transparent);border-radius:12px}
-  #app ::-webkit-scrollbar-thumb:hover{background:#191c2d99}
-  #app ::-webkit-scrollbar-button{display:none}
-  #app ::-webkit-scrollbar-track,#app ::-webkit-scrollbar-corner{background:transparent}
- }
- @supports not selector(::-webkit-scrollbar){
-  :is(.messages,.modal,.paper,.maparea,textarea){scrollbar-width:thin;scrollbar-color:var(--thumb) transparent}
- }
+/* Keep all panels scrollable while hiding native scrollbars completely. */
+:host,#app,#app *{
+ scrollbar-width:none!important;
+ -ms-overflow-style:none!important;
+}
+:host::-webkit-scrollbar,
+#app::-webkit-scrollbar,
+#app *::-webkit-scrollbar{
+ display:none!important;
+ width:0!important;
+ height:0!important;
 }
 .bubble{padding:12px 17px;border-radius:18px 3px 18px 18px;max-width:87%;width:fit-content;margin:0 0 17px;overflow-wrap:anywhere;background:var(--ink);color:#fffefa}
 .msg{white-space:pre-wrap;unicode-bidi:plaintext}
@@ -1092,8 +1089,21 @@ def main():
         [data-testid="stVerticalBlock"]{gap:0!important}
         [data-stale="true"]{opacity:1!important}
         @media (forced-colors:none){
-          html,body,.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{scrollbar-width:none}
-          :is(html,body,.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"])::-webkit-scrollbar{display:none}
+          html,body,.stApp,.stApp *,[data-testid="stAppViewContainer"],[data-testid="stMain"],[data-testid="stMainBlockContainer"]{
+            scrollbar-width:none!important;
+            -ms-overflow-style:none!important;
+          }
+          html::-webkit-scrollbar,
+          body::-webkit-scrollbar,
+          .stApp::-webkit-scrollbar,
+          .stApp *::-webkit-scrollbar,
+          [data-testid="stAppViewContainer"]::-webkit-scrollbar,
+          [data-testid="stMain"]::-webkit-scrollbar,
+          [data-testid="stMainBlockContainer"]::-webkit-scrollbar{
+            display:none!important;
+            width:0!important;
+            height:0!important;
+          }
         }
     </style>""")
     s = st.session_state
