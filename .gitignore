@@ -1,0 +1,6 @@
+__pycache__/
+*.py[cod]
+chats/
+e2fesh.db
+.streamlit/secrets.toml
+.env
