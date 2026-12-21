@@ -27,7 +27,7 @@ except ImportError:
 
 ROOT = Path(__file__).resolve().parent
 CHATS = ROOT / "chats"
-BATCH = 8  # Each pair takes one Colab generation. Continue in batches for long files.
+BATCH = 28  # Up to 28 pairs per click (e.g. an 8-claim case finishes in one run).
 MAX_UPLOAD = 8 * 1024 * 1024
 MAX_CLAIMS = 500
 LABELS = {"contradiction", "entailment", "neutral"}
@@ -80,6 +80,12 @@ def read_case(uid):
     return record
 
 
+def delete_case(uid):
+    if not re.fullmatch("[0-9a-f]{32}", uid):
+        raise ValueError
+    (CHATS / f"{uid}.json").unlink(missing_ok=True)
+
+
 def history():
     rows, broken = [], 0
     for path in CHATS.glob("*.json"):
@@ -124,11 +130,99 @@ def file_text(item):
     return text.strip()
 
 
+_SECTION_SKIP = re.compile(
+    r"^(?:questions?\b|important\b|caution\b|warning\b|notes?\b|instructions?\b|"
+    r"الأسئلة|أسئلة|ملاحظات|ملاحظة|تنبيه|تحذير)",
+    re.I,
+)
+_SECTION_SUMMARY = re.compile(r"^(?:case\s+summary|summary|ملخص(?:\s+القضية)?)\b", re.I)
+_SECTION_HEADER = re.compile(
+    r"^(?:statement|evidence|witness|testimony|exhibit|transcript|report|claim|"
+    r"case\s+summary|questions?\s+for|important\s+analysis|"
+    r"شهادة|أقوال|قول|دليل|الأدلة|تقرير|محضر|ملخص\s+القضية|أسئلة\s+للتحقيق|الأسئلة)\b.{0,100}$",
+    re.I,
+)
+_DIVIDER = re.compile(r"^[=\-_*~#]{3,}\s*$")
+_INLINE_META = re.compile(r"^(?:note|important\s+analysis\s+caution|caution|ملاحظة|تنبيه)\s*[:：]", re.I)
+
+
+def _split_structured_sections(text):
+    """Group structured case files (banner or titled sections) into coherent claims."""
+    lines = text.splitlines()
+    sections = []
+    header, body = None, []
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        # Pattern 1: === \n TITLE \n ===
+        if _DIVIDER.match(s) and i + 2 < len(lines) and _DIVIDER.match(lines[i + 2].strip()) and lines[i + 1].strip():
+            if header is not None:
+                sections.append((header, "\n".join(body).strip()))
+            header, body = lines[i + 1].strip(), []
+            i += 3
+            continue
+        # Pattern 2: TITLE \n === (or ---)
+        if s and i + 1 < len(lines) and _DIVIDER.match(lines[i + 1].strip()) and len(s) <= 120:
+            if header is not None:
+                sections.append((header, "\n".join(body).strip()))
+            header, body = s, []
+            i += 2
+            continue
+        # Pattern 3: Explicit standalone header line like "STATEMENT 1 – ..." or "شهادة ١:"
+        if _SECTION_HEADER.match(s) and not re.search(r"[.!?؟]\s+\S", s):
+            if header is not None:
+                sections.append((header, "\n".join(body).strip()))
+            header, body = s.rstrip(":："), []
+            i += 1
+            continue
+        if header is not None and not _DIVIDER.match(s):
+            body.append(lines[i])
+        i += 1
+    if header is not None:
+        sections.append((header, "\n".join(body).strip()))
+
+    if len(sections) < 2:
+        return None
+
+    kept = [(h, b) for h, b in sections if b and not _SECTION_SKIP.match(h)]
+    non_summary = [(h, b) for h, b in kept if not _SECTION_SUMMARY.match(h)]
+    chosen = non_summary or kept
+
+    statements = []
+    max_chunk = 850
+    for h, b in chosen:
+        # Drop trailing meta notes (e.g. "NOTE: The message extracts above are fictional...")
+        paras = [p.strip() for p in re.split(r"\n\s*\n", b) if p.strip()]
+        paras = [p for p in paras if not _INLINE_META.match(p)]
+        if not paras:
+            continue
+        chunks, cur = [], ""
+        for p in paras:
+            cand = f"{cur}\n\n{p}" if cur else p
+            if cur and len(h) + 2 + len(cand) > max_chunk:
+                chunks.append(cur)
+                cur = p
+            else:
+                cur = cand
+        if cur:
+            chunks.append(cur)
+        for chunk in chunks:
+            entry = f"{h}\n{chunk}"
+            if entry not in statements:
+                statements.append(entry)
+    return statements or None
+
+
 def split_claims(text):
     text = re.sub(r"^(?:افحص الكلام ده|افحص|راجع|check for contradictions?)\s*[:：]?\s*",
                   "", text.strip(), flags=re.I)
+    structured = _split_structured_sections(text)
+    if structured:
+        return structured
     statements = []
     for line in text.splitlines():
+        if _DIVIDER.match(line.strip()):
+            continue
         if re.match(r"^(?:ملف القضية|case file)\s*[:：]", line.strip(), re.I):
             continue
         if re.fullmatch(r".{1,90}[:：]", line.strip()):
@@ -238,18 +332,18 @@ def chat_context(case, question, start, prompt=None):
         checks[start:],
         key=lambda r: (r["label"] == "contradiction", r["label"] == "entailment"),
         reverse=True,
-    )
+    )[:8]
     previous = sorted(reversed(checks[:start]), key=lambda r: (
         max(relevance[r["a"]], relevance[r["b"]]),
         r["label"] == "contradiction",
-    ), reverse=True)[:4]
+    ), reverse=True)[:8]
     chosen = dict.fromkeys(i for r in recent + previous for i in (r["a"], r["b"]))
     for i in sorted(range(len(claims)), key=lambda i: (relevance[i], i), reverse=True):
         if len(chosen) >= 24:
             break
         chosen[i] = None
-    # Keep the prompt small for Colab. Mark excerpts rather than inventing missing details.
-    limit = min(2000, 4200 // max(1, len(chosen)))
+    # Keep the prompt compact for 4B models on Colab so they don't echo the JSON context.
+    limit = min(1200, 4200 // max(1, len(chosen)))
     statements = []
     for i in sorted(chosen):
         text = claims[i]["text"]
@@ -266,6 +360,12 @@ def chat_context(case, question, start, prompt=None):
                 history=history, pending_comparisons=n*(n-1)//2-len(checks))
 
 
+def _is_prompt_echo(text):
+    return any(marker in text for marker in (
+        "بيانات القضية المتاحة", "الحوار السابق لفهم المتابعة", '{"statements":', "طلب المستخدم دلوقتي"
+    ))
+
+
 def natural_reply(state, question, start, prompt=None):
     if not state.connected or not state.get("chat_enabled", False):
         return False
@@ -273,8 +373,8 @@ def natural_reply(state, question, start, prompt=None):
     try:
         result = api_request(state.url, state.key, "/chat", chat_context(case, question, start, prompt=prompt))
         text = result.get("reply")
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("الموديل مرجّعش رد.")
+        if not isinstance(text, str) or not text.strip() or _is_prompt_echo(text):
+            raise ValueError("الموديل مرجّعش رد واضح.")
     except ValueError as error:
         state.error = f"الرد بالمصري متاحش دلوقتي. {error}"
         return False
@@ -326,6 +426,51 @@ def exclude_claim(case, index):
     reply(case, "شلت القول من الأدلة والمقارنات. كلام الشات القديم لسه موجود.")
 
 
+def _needs_distill(text):
+    return len(text) > 350 or len(re.findall(r"[A-Za-z]", text)) > 40
+
+
+def distill_claim(state, claim):
+    """Strip section header locally and only use /chat to condense genuinely long or English claims (once)."""
+    if claim.get("distilled"):
+        return claim["text"]
+    claim["distilled"] = True
+    raw = claim["text"]
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    if len(lines) > 1 and len(lines[0]) <= 90 and _SECTION_HEADER.match(lines[0]):
+        claim["source"] = lines[0]
+        body = " ".join(lines[1:])
+        claim["text"] = body
+    else:
+        body = raw
+    if not _needs_distill(body) or not state.get("chat_enabled", False):
+        return body
+    style = "بالعربية الفصحى" if state.get("model_name", "Qwen") == "Qwen" else "بالعربي المصري"
+    prompt = (
+        f"أعد صياغة القول التالي في جملة خبرية واحدة واضحة {style} بدون أي مقدمات أو عناوين أو تنسيق. "
+        "اذكر اسم الشخص وأهم الوقائع والأماكن والأوقات التي أكدها أو نفاها فقط."
+    )
+    try:
+        resp = api_request(state.url, state.key, "/chat", dict(
+            question=prompt,
+            statements=[dict(number=1, text=body[:1950])],
+            total_statements=1,
+            recent_results=[],
+            previous_results=[],
+            history=[],
+            pending_comparisons=0,
+        ))
+        summary = str(resp.get("reply", "")).strip()
+        summary = re.sub(r"^(?:التلخيص|الملخص|القول|إعادة الصياغة)\s*[:：]\s*", "", summary)
+        summary = re.sub(r"\s+", " ", summary).strip('«»"“” ')
+        if summary and not _is_prompt_echo(summary) and len(summary) <= 450:
+            claim["text"] = summary
+            return summary
+    except ValueError:
+        pass
+    return body
+
+
 def analyse(state):
     case = state.case
     start = len(case["checks"])
@@ -337,7 +482,8 @@ def analyse(state):
         return
     try:
         for a, b in pending_pairs(case):
-            first, second = (case["claims"][i]["text"] for i in (a, b))
+            first = distill_claim(state, case["claims"][a])
+            second = distill_claim(state, case["claims"][b])
             label = predict(state.url, state.key, first, second)
             case["checks"].append(dict(a=a, b=b, label=label))
             if len(case["checks"]) - start >= BATCH:
@@ -392,8 +538,10 @@ def send(state, event):
     if event.get("evidence") is not True:
         if event.get("files"):
             raise ValueError("اختار «ببعت دليل» عشان تضيف الملفات للقضية.")
-        if not message or len(message) > 2000:
-            raise ValueError("اكتب رسالة من حرف لحد ٢٠٠٠ حرف.")
+        if not message:
+            raise ValueError("اكتب رسالة الأول.")
+        if len(message) > 2000:
+            raise ValueError("الرسالة طويلة على الدردشة العادية (الحد ٢٠٠٠ حرف). لو دي أقوال أو ملف قضية، اختار «ببعت دليل» الأول.")
         if not case["title"]:
             case["title"] = message.splitlines()[0][:42]
         case["messages"].append(dict(role="user", text=message, question=True))
@@ -455,6 +603,12 @@ def handle_event():
             save_case(s.case)
             s.dirty = False
             s.notice = "اتحفظت القضية في السجل."
+        elif kind == "delete":
+            delete_case(event["uid"])
+            if s.case["id"] == event["uid"]:
+                s.case["saved"] = None
+                s.dirty = bool(s.case["messages"])
+            s.notice = "اتمسحت القضية من السجل."
         elif kind in ("new", "open"):
             s.case = read_case(event["uid"]) if kind == "open" else fresh_case()
             s.dirty = False
@@ -578,23 +732,26 @@ textarea:focus-visible{outline:none}.composer:focus-within{box-shadow:0 0 0 2px 
 .board{background-color:#fcf3dc;background-image:radial-gradient(#c9bda4 1px,transparent 1px);background-size:14px 14px;padding:18px;cursor:pointer;width:100%;display:block;text-align:right}
 .board svg.preview{width:100%;max-height:138px}
 .paper{padding:16px;border:1px solid var(--line);border-radius:10px;background:white;white-space:pre-wrap;overflow:auto;max-height:44vh;overflow-wrap:anywhere}
-.maparea{overflow:auto;background:radial-gradient(#cac0a8 1px,transparent 1px) var(--paper);background-size:14px 14px;border:1px solid var(--line);border-radius:14px;margin:14px 0}
-.maparea{padding:18px}
-.map-title,.map-claim{border:2px solid var(--ink);border-radius:14px;box-shadow:-3px 3px var(--ink);overflow-wrap:anywhere;padding:12px 15px}
-.map-title{margin:auto;width:fit-content;max-width:95%;background:var(--sun);text-align:center}
-.branches{position:relative;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px 46px;padding-top:24px}
-.branches:before{content:"";position:absolute;inset:0 50% 0 auto;border-right:2px dashed var(--ink)}
-.map-claim{position:relative;text-align:right;background:var(--white);font-weight:600;width:100%;line-height:1.8}
-.map-claim:before{content:"";position:absolute;width:24px;left:-26px;top:50%;border-top:2px dashed var(--ink)}
-.map-claim:nth-child(even):before{left:auto;right:-26px}
-.map-claim.flagged{background:#fff0e7}
-.map-claim[aria-pressed=true]{outline:3px solid var(--sun);outline-offset:3px}
-.map-claim strong,.map-claim small{display:block}.map-claim .red{font-weight:900}
-.map-claim.flagged:before{border-top:3px solid var(--red)}
+.maparea{overflow:hidden;background:radial-gradient(#cac0a8 1px,transparent 1px) var(--paper);background-size:14px 14px;border:1.5px solid var(--line);border-radius:14px;margin:12px 0;padding:10px;position:relative}
+.mindmap{display:block;width:100%;height:auto;max-height:54dvh;user-select:none}
+.mindmap .node{cursor:pointer;transition:filter .15s}
+.mindmap .node:hover{filter:drop-shadow(0 4px 8px rgba(25,28,45,.22))}
+.map-legend{display:flex;align-items:center;gap:18px;flex-wrap:wrap;font-size:13px;color:var(--dim);margin:6px 4px 10px}
+.map-legend span{display:inline-flex;align-items:center;gap:6px;font-weight:800}
+.map-legend i{display:inline-block;width:24px;height:0}
+.map-legend .l-red{border-top:4px solid var(--red);border-radius:4px}
+.map-legend .l-dash{border-top:2.5px dashed var(--ink)}
+/* Fullscreen radial mind map */
+.shade.full{padding:0}
+.modal.full{width:100vw;height:100dvh;max-height:100dvh;border-radius:0;border:0;box-shadow:none;padding:12px 18px;display:flex;flex-direction:column;overflow:hidden;background:var(--paper)}
+.map-toggle{min-height:38px!important;padding:6px 12px!important;font-size:14px!important;border-radius:10px}
+.modal.full .maparea{flex:1;min-height:0;margin:8px 0 0;padding:6px;display:grid;place-items:center}
+.modal.full .mindmap{width:100%;height:100%;max-height:none}
+.map-drawer{position:absolute;bottom:14px;left:14px;right:14px;max-width:680px;margin:auto;max-height:42dvh;overflow:auto;background:var(--white);border:2px solid var(--ink);border-radius:16px;box-shadow:-4px 5px var(--ink);padding:14px 16px;z-index:5}
+.map-drawer .paper{max-height:18dvh;font-size:14px;padding:10px 12px;margin:8px 0}
 @media(max-width:600px){
- .branches{grid-template-columns:1fr;padding-right:24px}
- .branches:before{right:0}.map-claim:before{right:-26px;left:auto}
- .maparea{padding:12px}
+ .maparea{padding:6px}
+ .map-drawer{left:8px;right:8px;bottom:8px;max-height:50dvh;padding:12px}
 }
 .legend{display:flex;align-items:center;gap:8px;font-size:14px}.legend:before{content:'';height:3px;width:23px;background:currentColor}
 .casegrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:22px;margin-top:24px}
@@ -668,7 +825,10 @@ export default function(component) {
  sound:'M2 9h5l5-5v16l-5-5H2ZM16 8q4 4 0 8m3-12q8 8 0 16',
  info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v6m0-10v.1',
  download:'M12 3v12m-5-5 5 5 5-5M3 16v5h18v-5',
- check:'M4 12l5 5L20 6', spark:'M12 1q0 11 11 11-11 0-11 11 0-11-11-11Q12 12 12 1Z'
+ check:'M4 12l5 5L20 6', spark:'M12 1q0 11 11 11-11 0-11 11 0-11-11-11Q12 12 12 1Z',
+ expand:'M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7',
+ compress:'M4 14h6v6M20 10h-6V4M14 10l7-7M10 14l-7 7',
+ trash:'M3 6h18M8 6V4h8v2m-9 0 1 14h8l1-14'
  };
  const icon=(name,size=21)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[name]}"/></svg>`;
  const mark=`<svg viewBox="0 0 60 58" width="52" height="52" aria-hidden="true"><g stroke="#191c2d" stroke-width="4"><path d="M21 36 6 51" stroke-width="11" stroke-linecap="round"/><circle cx="33" cy="23" r="20" fill="#ffcb36"/><path d="M17 23q16-21 32 0-16 21-32 0Z" fill="#fffefa" stroke-width="3"/><circle cx="33" cy="23" r="6" fill="#191c2d"/><circle cx="35" cy="21" r="2" stroke="none" fill="#fff"/><path d="m49 41 5 6m0-12 5 2" stroke="#e4332c" stroke-width="3"/></g></svg>`;
@@ -820,28 +980,81 @@ export default function(component) {
     ${ids.map((i,j)=>node(...pos[j],175,`قول ${i+1}`,'افتح الخريطة',flags.some(f=>f.a===i||f.b===i)?'#ffbdb2':'#fffefa',i)).join('')}
    </svg>`;
  }
+ function mindMap(){
+   const W=1100, H=680, cx=W/2, cy=H/2;
+   const compact=n>12;
+   const nw=n<=5?200:n<=8?176:n<=12?152:128;
+   const nh=n<=5?70:n<=8?62:n<=12?54:46;
+   const tf=n<=5?18:n<=8?16:n<=12?14:13;
+   const sf=n<=5?13:n<=8?12:n<=12?11:10;
+   const maxChars=n<=5?22:n<=8?19:n<=12?16:13;
+   const pos=claims.map((_,k)=>{
+     if(n===1)return [cx,cy+170];
+     if(n===2)return [k===0?cx+260:cx-260,cy+70];
+     if(!compact){
+       const a=-Math.PI/2+(2*Math.PI*k)/n;
+       return [cx+Math.cos(a)*(W/2-nw/2-34), cy+Math.sin(a)*(H/2-nh/2-28)];
+     }
+     const inner=Math.ceil(n*0.4);
+     if(k<inner){
+       const a=-Math.PI/2+(2*Math.PI*k)/inner;
+       return [cx+Math.cos(a)*245, cy+Math.sin(a)*150];
+     }
+     const outer=n-inner, j=k-inner;
+     const a=-Math.PI/2+(2*Math.PI*(j+0.5))/outer;
+     return [cx+Math.cos(a)*(W/2-nw/2-22), cy+Math.sin(a)*(H/2-nh/2-18)];
+   });
+   const shortLabel=t=>{
+     let s=t.split('\n')[0].trim().replace(/^(?:STATEMENT|EVIDENCE|WITNESS)\s+[A-Z0-9]+\s*[–—:-]\s*/i,'');
+     return s.length>maxChars?s.slice(0,maxChars-1)+'…':s;
+   };
+   const spokes=pos.map(([x,y])=>`<line x1="${cx}" y1="${cy}" x2="${x.toFixed(1)}" y2="${y.toFixed(1)}" stroke="#191c2d" stroke-width="2" stroke-dasharray="6 5" opacity=".55"/>`).join('');
+   const redArcs=flags.map(f=>{
+     const p1=pos[f.a], p2=pos[f.b]; if(!p1||!p2)return '';
+     const [x1,y1]=p1, [x2,y2]=p2;
+     const mx=(x1+x2)/2, my=(y1+y2)/2;
+     const dx=x2-x1, dy=y2-y1, len=Math.hypot(dx,dy)||1;
+     const bend=Math.min(75,len*0.2);
+     const qx=mx+(cx-mx)*0.22-(dy/len)*bend*0.35;
+     const qy=my+(cy-my)*0.22+(dx/len)*bend*0.35;
+     const active=ui.focus===f.a||ui.focus===f.b;
+     return `<path d="M${x1.toFixed(1)} ${y1.toFixed(1)} Q${qx.toFixed(1)} ${qy.toFixed(1)} ${x2.toFixed(1)} ${y2.toFixed(1)}" stroke="#e4332c" stroke-width="${active?6:4}" fill="none" stroke-linecap="round" opacity="${active?1:.85}"/>`;
+   }).join('');
+   const box=(x,y,w,h,title,sub,fill,id,selected)=>`<g transform="translate(${x.toFixed(1)},${y.toFixed(1)})" ${id!=null?`class="node" role="button" tabindex="0" data-do="focus" data-i="${id}"`:''}>
+     ${selected?`<rect x="${-w/2-6}" y="${-h/2-6}" width="${w+12}" height="${h+12}" fill="none" stroke="#ffcb36" stroke-width="5" rx="15"/>`:''}
+     <rect x="${-w/2-3}" y="${-h/2+4}" width="${w}" height="${h}" fill="#191c2d" rx="12"/>
+     <rect x="${-w/2}" y="${-h/2}" width="${w}" height="${h}" fill="${fill}" stroke="#191c2d" stroke-width="2.5" rx="12"/>
+     <text text-anchor="middle" y="${sub?-4:6}" font-weight="900" font-size="${tf}" fill="#191c2d">${esc(title)}</text>
+     ${sub?`<text text-anchor="middle" y="${Math.round(h*0.26)}" font-size="${sf}" font-weight="700" fill="#191c2d">${esc(sub)}</text>`:''}</g>`;
+   const cw=n>12?156:182, ch=n>12?56:66;
+   const nodes=claims.map((s,k)=>{
+     const bad=flags.some(f=>f.a===k||f.b===k);
+     return box(pos[k][0],pos[k][1],nw,nh,`قول ${k+1}`,shortLabel(s.text),bad?'#ffbdb2':'#fffefa',k,ui.focus===k);
+   }).join('');
+   const center=box(cx,cy,cw,ch,'القضية',`${n} أقوال · ${flags.length} تناقضات`,'#ffcb36',null,false);
+   return `<svg class="mindmap" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid meet" aria-label="خريطة القضية والتناقضات">${spokes}${redArcs}${center}${nodes}</svg>`;
+ }
  function mapView(){
    const i=ui.focus, current=claims[i];
    const links=checked.filter(r=>r.a===i||r.b===i).sort((a,b)=>Number(b.label==='contradiction')-Number(a.label==='contradiction'));
-   const cards=claims.slice(ui.mapPage*6,ui.mapPage*6+6).map((s,j)=>{
-     const id=ui.mapPage*6+j;
-     const conflicts=flags.filter(r=>r.a===id||r.b===id).map(r=>1+(r.a===id?r.b:r.a));
-     return `<button class="map-claim ${conflicts.length?'flagged':''}" data-do="focus" data-i="${id}" aria-pressed="${i===id}">
-       <strong>قول ${id+1}</strong><small>${esc(s.source)}</small>
-       <span dir="auto">${esc(s.text)}</span>
-       ${conflicts.length?`<small class="red">تعارض محتمل مع قول ${conflicts.join('، ')}</small>`:''}</button>`;
-   }).join('');
-   return `<div class="maparea"><div class="map-title">${esc(c.title||'القضية')}</div><div class="branches">${cards}</div></div>
-    ${n>6?`<div class="row between"><button class="link" data-do="prev" ${!ui.mapPage?'disabled':''}>السابق</button>${ui.mapPage+1} / ${Math.ceil(n/6)}<button class="link" data-do="next" ${(ui.mapPage+1)*6>=n?'disabled':''}>التالي</button></div>`:''}
-    ${current?`<div class="row between wrap" id="selection"><strong>مقارنات قول ${i+1}</strong>
-    <button class="link red" data-do="exclude">شيل قول ${i+1} من الأدلة</button></div>
-    ${links.map(result).join('')||'<p>لسه مفيش مقارنات للقول ده.</p>'}`:'<p>لسه مفيش أقوال. اختار «ببعت دليل» لإضافة أول قول.</p>'}`;
+   const legend=`<div class="map-legend"><span><i class="l-red"></i>تعارض محتمل (${flags.length})</span><span><i class="l-dash"></i>أقوال القضية (${n})</span><span>دوس على أي قول لعرض تفاصيله</span></div>`;
+   if(!n)return `<p>لسه مفيش أقوال. اختار «ببعت دليل» لإضافة أول قول.</p>`;
+   const detail=current?`<div class="row between wrap" id="selection"><strong>قول ${i+1} · ${esc(current.source)}</strong>
+     <div class="row"><button class="link red" data-do="exclude">شيل من الأدلة</button>
+     ${ui.mapFull?'<button class="square" data-do="mapdrawer-close" aria-label="اخفي التفاصيل">'+icon('close',17)+'</button>':''}</div></div>
+     <div class="paper" dir="auto">${esc(current.text)}</div>
+     ${links.map(result).join('')||'<p>لسه مفيش مقارنات للقول ده.</p>'}`:'';
+   if(ui.mapFull){
+     return `${legend}<div class="maparea">${mindMap()}${ui.mapDrawer&&current?`<div class="map-drawer">${detail}</div>`:''}</div>`;
+   }
+   return `${legend}<div class="maparea">${mindMap()}</div>${detail}`;
  }
  function archiveRows(){
     return d.history.filter(row=>row.title.toLowerCase().includes(ui.search.trim().toLowerCase())).map(row=>`
      <article class="history"><div class="row between">${icon('folder',30)}<small>${new Date(row.saved).toLocaleString('ar-EG',{dateStyle:'medium',timeStyle:'short'})}</small></div>
      <h3>${esc(row.title)}</h3><p>${row.count} أقوال · ${row.flags} تناقضات محتملة</p>
      <div class="row between"><button class="btn yellow" data-do="open" data-uid="${row.id}">افتح الشات ${icon('arrow')}</button>
+     <button class="link red" data-do="ask-delete" data-uid="${row.id}" data-title="${esc(row.title)}" aria-label="امسح القضية">${icon('trash',18)}امسح</button>
      </div></article>`).join('')||'<p>ملقيتش قضية بالاسم ده.</p>';
  }
  function archive(){
@@ -895,6 +1108,11 @@ export default function(component) {
      title='تشيل القول من الأدلة؟';
      content=`<div class="paper">${claim(ui.focus)}</div><p>هنشيل المقارنات اللي تخصّه ونسيب الرسالة الأصلية في الشات. احفظ الشات عشان تثبّت التغيير.</p>
      <button class="btn primary" data-do="confirm-exclude">شيل من الأدلة</button>`;break;
+    case 'delete':
+     title='تمسح القضية من السجل؟';
+     content=`<p>هنمسح «${esc(ui.delTitle||'القضية')}» نهائيًا من فولدر chats. مش هتقدر ترجّعها بعد المسح.</p>
+     <div class="row actions"><button class="btn primary" data-do="confirm-delete">${icon('trash',18)}امسح نهائيًا</button>
+     <button class="link" data-do="close">إلغاء</button></div>`;break;
     case 'leave':
      title='تحب تحفظ الشات الأول؟';
      content=`<p>لو فتحت قضية تانية من غير حفظ، هتخسر التغييرات وآخر مسوّدة.</p>
@@ -909,8 +1127,10 @@ export default function(component) {
       <button class="btn primary" data-do="demo">شوف تنبيه اقفش ${icon('play')}</button>`;break;
     default:return '';
    }
-   return `<div class="shade"><section role="dialog" tabindex="0" aria-modal="true" aria-label="${title}" class="modal ${wide?'wide':''}"><div class="row between"><h2>${title}</h2>
-     <button class="square" data-do="close" aria-label="اقفل">${icon('close')}</button></div>${content}</section></div>`;
+   const full=ui.modal==='map'&&ui.mapFull;
+   const extraBtn=ui.modal==='map'?`<button class="btn outline map-toggle" data-do="mapfull" aria-label="${full?'تصغير الخريطة':'ملء الشاشة'}">${icon(full?'compress':'expand',16)}<span>${full?'تصغير':'ملء الشاشة'}</span></button>`:'';
+   return `<div class="shade ${full?'full':''}"><section role="dialog" tabindex="0" aria-modal="true" aria-label="${title}" class="modal ${wide?'wide':''} ${full?'full':''}"><div class="row between"><h2>${title}</h2>
+     <div class="row">${extraBtn}<button class="square" data-do="close" aria-label="اقفل">${icon('close')}</button></div></div>${content}</section></div>`;
  }
  function notify(msg,error=false){
    $('.toast')?.remove();
@@ -1035,11 +1255,15 @@ export default function(component) {
       ui.modal='save';break;
     case 'title':ui.titleDraft=$('#title').value;busy('اقفش بيقترح عنوان…');request('title');return;
     case 'confirm-exclude':request('exclude',{index:ui.focus});return;
+    case 'ask-delete':ui.delUid=b.dataset.uid;ui.delTitle=b.dataset.title;ui.modal='delete';break;
+    case 'confirm-delete':request('delete',{uid:ui.delUid});return;
     case 'discard':request(ui.target.kind,ui.target);return;
     case 'close':ui.afterSave=null;ui.tryUrl=null;ui.modal=ui.modal==='demo'?'example':'';break;
     case 'file':ui.file=i;ui.modal='file';break;
-    case 'map':ui.mapPage=0;ui.focus=0;ui.modal='map';break;
-    case 'focus':ui.focus=i;drawModal();$('#selection')?.scrollIntoView({block:'nearest'});return;
+    case 'map':ui.mapPage=0;ui.focus=0;ui.mapFull=false;ui.mapDrawer=false;ui.modal='map';break;
+    case 'mapfull':ui.mapFull=!ui.mapFull;ui.mapDrawer=false;break;
+    case 'mapdrawer-close':ui.mapDrawer=false;break;
+    case 'focus':ui.focus=i;if(ui.mapFull)ui.mapDrawer=true;drawModal();if(!ui.mapFull)$('#selection')?.scrollIntoView({block:'nearest'});return;
     case 'prev':case 'next':ui.mapPage+=action==='prev'?-1:1;ui.focus=ui.mapPage*6;break;
     case 'sample':ui.draft=example;$('textarea').value=example;$('textarea').dispatchEvent(new Event('input',{bubbles:true}));$('textarea').focus();return;
     case 'sound':play();return;
