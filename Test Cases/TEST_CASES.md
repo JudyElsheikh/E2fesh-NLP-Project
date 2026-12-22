@@ -1,17 +1,16 @@
-# E2FESH Test Cases — Qwen3-4B & Nile-Chat-4B
+# E2FESH Test Cases — Qwen3-4B (Modern Standard Arabic)
 
-Use these cases to test classification (`POST /detect`) and Egyptian Arabic explanations (`POST /chat`) in **التحقيق**.
+Use these cases to test classification (`POST /detect`) and Arabic explanations (`POST /chat`) in **التحقيق** with **Qwen3-4B** (`E2FESH_API.ipynb`).
 
 **How to run a case**
-1. Open **التحقيق** and select **ببعت دليل**.
+1. Open **التحقيق**, click **قضية جديدة**, and select **ببعت دليل**.
 2. Copy-paste the statements from any code block below (each line is one statement) and send.
 3. Verify the verdicts on the cards and on **خريطة القضية**.
 4. After sending, the app returns to normal chat automatically — try the suggested follow-up questions to test `/chat`.
-5. To compare **Qwen** and **Nile Chat** on the same case, click **قضية جديدة** after switching notebooks so saved results are not reused.
 
 ---
 
-## Part 1: Qwen3-4B Test Cases (Modern Standard Arabic)
+## Test Cases (Q1–Q10)
 
 ### Q1. Direct Contradiction — Time & Presence
 ```text
@@ -19,7 +18,7 @@ Use these cases to test classification (`POST /detect`) and Egyptian Arabic expl
 أكدت سجلات البوابة الإلكترونية أن الموظف استخدم بطاقته لدخول الطابق الرابع الساعة السادسة مساءً.
 ```
 - **Expected:** `1 & 2` → `contradiction` (triggers **اقفش!** alert)
-- **Follow-up:** `فين التناقض بالظبط في الكلام ده؟`
+- **Follow-up:** `أين التناقض بالضبط في هذا الكلام؟`
 
 ### Q2. Entailment — Consistent Witness Statements
 ```text
@@ -27,7 +26,7 @@ Use these cases to test classification (`POST /detect`) and Egyptian Arabic expl
 توقف السائق عند الصيدلية قبل وصوله إلى المطار.
 ```
 - **Expected:** `1 & 2` → `entailment` (no alert)
-- **Follow-up:** `هل فيه أي تعارض بين القولين دول؟`
+- **Follow-up:** `هل يوجد أي تعارض بين القولين؟`
 
 ### Q3. Neutral — Unrelated Details
 ```text
@@ -35,9 +34,9 @@ Use these cases to test classification (`POST /detect`) and Egyptian Arabic expl
 أشارت المراسلات إلى أن ميزانية المشروع تمت الموافقة عليها في شهر مارس.
 ```
 - **Expected:** `1 & 2` → `neutral` (no alert)
-- **Follow-up:** `نقدر نستنتج إن الكلامين متناقضين؟`
+- **Follow-up:** `هل يمكننا استنتاج أن الكلامين متناقضان؟`
 
-### Q4. Mixed Multi-Statement Case (4 Statements → 6 Comparisons)
+### Q4. Mixed Multi-Statement Case — Invoice Payment (4 Statements → 6 Comparisons)
 ```text
 صرح المحاسب أن الفاتورة رقم 402 لم تُدفع حتى الآن.
 أظهرت كشوف البنك تحويل مبلغ الفاتورة رقم 402 بالكامل يوم الأحد الماضي.
@@ -50,78 +49,96 @@ Use these cases to test classification (`POST /detect`) and Egyptian Arabic expl
   - `1 & 3` → `entailment`
   - All pairs with `4` → `neutral`
 - **Follow-ups:**
-  - `لخّصلي أهم تناقض في القضية دي.`
-  - `إيه الأسئلة المحايدة اللي أسألها للمحاسب عشان أوضح الموقف؟`
+  - `لخّص أهم تناقض في هذه القضية.`
+  - `ما الأسئلة المحايدة التي يجب طرحها على المحاسب لتوضيح الموقف؟`
 
----
-
-## Part 2: Nile-Chat-4B Test Cases (Egyptian Arabic)
-
-### N1. Direct Contradiction — Alibi in Egyptian Dialect
+### Q5. Direct Contradiction — Travel & Alibi
 ```text
-كريم قال إنه ما سافرش إسكندرية خالص الأسبوع اللي فات وكان قاعد في القاهرة.
-منى قالت إنها قابلت كريم على كورنيش إسكندرية يوم الخميس اللي فات.
+أكد الشاهد أنه لم يغادر مدينة القاهرة طوال الأسبوع الماضي وبقي في منزله.
+أثبتت كاميرات المراقبة وجود الشاهد في محطة قطار الإسكندرية يوم الخميس الماضي.
 ```
 - **Expected:** `1 & 2` → `contradiction` (triggers **اقفش!** alert)
-- **Follow-up:** `إزاي الكلامين دول مش راكبين على بعض؟`
+- **Follow-up:** `ما التفصيلة التي تتعارض بين القولين؟`
 
-### N2. Mixed Office Case (3 Statements → 3 Comparisons)
+### Q6. Direct Contradiction — Shipment Delivery
 ```text
-أحمد قال إنه ساب المكتب الساعة تلاتة العصر وروّح البيت على طول.
-سارة قالت إنها شافت أحمد لسه قاعد على مكتبه شغال على اللابتوب الساعة خمسة المغرب.
-بتاع الأمن قال إن أحمد كان لابس جاكيت أسود يومها.
+أثبتت الفاتورة الرسمية أن العميل استلم الشحنة كاملة في القاهرة يوم 10 مايو.
+صرح العميل في رسالته أنه لم يستلم أي شحنة حتى يوم 12 مايو.
+```
+- **Expected:** `1 & 2` → `contradiction` (triggers **اقفش!** alert)
+- **Follow-up:** `هل يمكن أن يكون هناك سوء تفاهم وليس كذباً متعمداً؟`
+
+### Q7. Entailment — Meeting Attendance
+```text
+حضر المهندس طارق الاجتماع الأسبوعي مع فريق التطوير وقدم عرضاً عن خطة الإطلاق.
+شارك المهندس طارق في الاجتماع الأسبوعي للفريق.
+```
+- **Expected:** `1 & 2` → `entailment` (no alert)
+- **Follow-up:** `هل القول الثاني يدعم الأول أم يعارضه؟`
+
+### Q8. Neutral — Independent Facts
+```text
+أفاد حارس المبنى أن الطقس كان ممطراً بشدة مساء يوم الثلاثاء.
+ذكر مدير المخزن أنه تم جرد الأجهزة الإلكترونية صباح يوم الأربعاء.
+```
+- **Expected:** `1 & 2` → `neutral` (no alert)
+- **Follow-up:** `هل هناك أي علاقة تعارض بين الشهادتين؟`
+
+### Q9. Mixed Multi-Statement Case — Office & Car Keys (3 Statements → 3 Comparisons)
+```text
+أكد يوسف أنه لم يلمس سيارة أخيه ولم يأخذ مفاتيحها طوال يوم الجمعة.
+أفاد الجار أنه رأى يوسف يركن سيارة أخيه أمام العمارة الساعة الثانية ظهراً يوم الجمعة.
+ذكرت جارة أخرى أن الشارع كان هادئاً مساء يوم الجمعة.
 ```
 - **Expected:**
   - `1 & 2` → `contradiction`
   - `1 & 3` → `neutral`
   - `2 & 3` → `neutral`
 - **Follow-ups:**
-  - `فين التناقض بالظبط في الكلام ده؟`
-  - `إيه الأسئلة اللي المفروض أسألها لأحمد وسارة عشان أتأكد؟`
+  - `ما أكثر نقطة تحتاج إلى تحقيق في هذه القضية؟`
+  - `هل هذا التناقض يثبت إدانة يوسف بشكل قاطع؟`
 
-### N3. Entailment — Consistent Story in Egyptian Dialect
+### Q10. Live Demo Dialogue — Farida & Lien's Chocolate (6 Statements → 15 Comparisons)
 ```text
-طارق قال إنه نزل السوبر ماركت اللي تحت البيت واشترى عيش وجبنة قبل ما يرجع الشقة.
-طارق اشترى حاجات من السوبر ماركت قبل ما يطلع بيته.
-```
-- **Expected:** `1 & 2` → `entailment` (no alert)
-- **Follow-up:** `هل القول التاني بيدعم الأول ولا بيعارضه؟`
-
-### N4. Mixed Egyptian Case — Borrowed Car & Keys (4 Statements → 6 Comparisons)
-```text
-يوسف حلف إنه ما لمسش عربية أخوه طول يوم الجمعة وما أخدش المفاتيح.
-الجار شاف يوسف راكن عربية أخوه قدام العمارة الساعة اتنين الضهر يوم الجمعة.
-يوسف بيقول إنه ما ساقش عربية أخوه يوم الجمعة خالص.
-مرات الجار قالت إن الدنيا كانت بتمطر خفيف يوم الجمعة بالليل.
+فريدة: يا لين، أين الشوكولاتة الخاصة بي؟
+لين: لم أرَ الشوكولاتة الخاصة بكِ.
+فريدة: أين ذهبت الشوكولاتة إذن؟
+لين: عندما فتحت الثلاجة اليوم لم أجد الشوكولاتة فيها.
+فريدة: كيف عرفتِ أنها في الثلاجة وأنا لم أقل ذلك أبداً؟
+لين: أنا لم أفتح الثلاجة اليوم ولم أذكر الثلاجة أبداً.
 ```
 - **Expected:**
-  - `1 & 2` → `contradiction`
-  - `2 & 3` → `contradiction`
-  - `1 & 3` → `entailment`
-  - All pairs with `4` → `neutral`
-- **Follow-ups:**
-  - `إيه أكتر نقطة محتاجة تحقق في الكلام ده؟`
-  - `هل ده يثبت إن يوسف كداب؟` *(Tests whether the assistant reminds you that a contradiction alone does not prove guilt.)*
+  - `4 & 6` → `contradiction` (Lien says she opened the fridge today vs. denies opening or mentioning the fridge today)
+- **Follow-up:** `لماذا يوجد تناقض في كلام لين؟`
 
 ---
 
-## Part 3: Head-to-Head Comparison Cases (Run on Both Models)
+## Full Case File Reference: `test_arabic_infidelity.txt` (ملف القضية #٠٠١ — سر ليلة الخميس)
 
-Run each case on **Qwen** and then on **Nile Chat** in a fresh case (**قضية جديدة**) to compare verdict accuracy and Egyptian Arabic fluency.
+Upload [test_arabic_infidelity.txt](file:///c:/Users/Judy/Desktop/uni/Year%204/NLP%20Project/nlpprojectwithguiworking/Test%20Cases/test_arabic_infidelity.txt) with **ببعت دليل** checked. The app parses it into **7 claims (21 comparisons)**:
 
-### C1. Heavy Egyptian Colloquial & Idioms
-```text
-عمرو قال إنه ما فتحش بقه بكلمة قدام المدير وكان ساكت طول الاجتماع.
-ندى قالت إن عمرو اتخانق مع المدير وصوته كان عالي جدًا في نص الاجتماع.
-الاجتماع خلص قبل الضهر بنص ساعة.
-```
-- **Expected:** `1 & 2` → `contradiction`; pairs with `3` → `neutral`
-- **Follow-up:** `وضّحلي الفرق بين كلام عمرو وكلام ندى بالمصري، واقترح سؤالين للتحقيق.`
+1. **قول 1 — شهادة ١ (نور شريف):** كريم أخبرها الساعة 7:40 مساءً أنه سيبقى في المنزل مع يوسف، لكنها رأته الساعة 9:05 مساءً في مقهى "قهوة المحطة" مع سلمى، ثم رد عليها الساعة 9:21 مساءً مؤكداً أنه في المنزل.
+2. **قول 2 — شهادة ٢ (كريم عادل):** كان في العمل حتى 8:30 مساءً ثم عاد للمنزل مع أخيه يوسف، ولم يذهب إلى قهوة المحطة ولم يقابل سلمى ولم يرها منذ شهر.
+3. **قول 3 — شهادة ٣ (سلمى حسن):** بقيت في منزلها طوال مساء الخميس ولم تذهب إلى قهوة المحطة ولم تتحدث مع كريم منذ أسبوع.
+4. **قول 4 — شهادة ٤ (يوسف عادل — أخو كريم):** كريم لم يكن معه في المنزل الساعة 9:00 مساءً؛ يوسف عاد الساعة 10:20 مساءً ودخل كريم بعده الساعة 10:35 مساءً.
+5. **قول 5 — دليل أ (مقتطفات الرسائل):** سلمى أرسلت لكريم الساعة 8:12 مساءً أنها وصلت تقريباً، ورد كريم الساعة 8:16 مساءً أنه سيصل خلال خمس دقائق وطلب منها الجلوس بالداخل.
+6. **قول 6 — دليل ب (فاتورة مقهى قهوة المحطة):** طلب قهوة وشاي مثلج وحلوى الساعة 8:58 مساءً على الطاولة 14 (لا تحدد الفاتورة هوية الجالسين).
+7. **قول 7 — دليل ج (شهادة بواب العمارة هاني):** رأى كريم يعود إلى العمارة بمفرده حوالي الساعة 10:35 مساءً.
 
-### C2. Formal + Colloquial Mix
-```text
-أثبتت الفاتورة الرسمية أن العميل استلم الشحنة كاملة في القاهرة يوم 10 مايو.
-العميل بعت رسالة بيقول إنه لسه ما استلمش أي حاجة لحد يوم 12 مايو.
-```
-- **Expected:** `1 & 2` → `contradiction`
-- **Follow-up:** `هل في احتمال يكون فيه سوء تفاهم مش كدب؟`
+### All Contradictions in `test_arabic_infidelity.txt`
+
+1. **قول 1 (نور) × قول 2 (كريم) — Contradiction:**
+   - نور أفادت أنها رأت كريم جالساً مع سلمى داخل مقهى "قهوة المحطة" الساعة 9:05 مساءً، بينما نفى كريم ذهابه إلى المقهى أو لقائه بسلمى وأكد أنه كان في المنزل.
+2. **قول 1 (نور) × قول 3 (سلمى) — Contradiction:**
+   - نور أفادت أنها رأت سلمى تجلس مع كريم في مقهى "قهوة المحطة" الساعة 9:05 مساءً، بينما أكدت سلمى أنها بقيت في منزلها طوال المساء ولم تذهب إلى المقهى.
+3. **قول 2 (كريم) × قول 4 (يوسف) — Contradiction:**
+   - كريم صرح أنه كان في المنزل مع أخيه يوسف الساعة 9:18 مساءً، بينما أكد يوسف أن كريم لم يكن معه الساعة 9:00 مساءً وأنهما لم يرجعا إلا بعد العاشرة (دخل كريم الساعة 10:35 مساءً).
+4. **قول 2 (كريم) × قول 5 (مقتطفات الرسائل) — Contradiction:**
+   - كريم نفى مقابلة سلمى وقال إنه لم يرها منذ نحو شهر، بينما تُظهر الرسائل الساعة 8:16 مساءً أنه أخبرها بأنه سيصل خلال خمس دقائق وطلب منها الجلوس بالداخل.
+5. **قول 3 (سلمى) × قول 5 (مقتطفات الرسائل) — Contradiction:**
+   - سلمى أكدت أنها بقيت في منزلها طوال المساء وأن آخر محادثة لها مع كريم كانت قبل أسبوع، بينما تُظهر الرسائل الساعة 8:12 مساءً أنها راسلته وأخبرته أنها وصلت تقريباً.
+6. **قول 2 (كريم) × قول 7 (بواب العمارة هاني) — Contradiction (Timeline):**
+   - كريم ادعى أنه عاد إلى المنزل مباشرة بعد الساعة 8:30 مساءً وكان بالمنزل الساعة 9:18 مساءً، بينما أفاد البواب هاني أن كريم عاد إلى العمارة الساعة 10:35 مساءً.
+
+### Non-Conclusive / Neutral Evidence
+- **قول 6 (فاتورة المقهى):** تدعم وجود طلب في المقهى الساعة 8:58 مساءً، لكنها لا تحدد هوية الجالسين على الطاولة وحدها، لذا لا تُعدّ تناقضاً مباشراً حاسماً بمفردها ضد شهادة شخص بعينه.
